@@ -1,0 +1,148 @@
+name: rh-witness-chunk
+
+# One bounded slice of the upstream RH proof, compiled from source on the runner,
+# witnessed by x-lean, then cached as a delta artifact. Safe to re-dispatch until
+# `Main` is witnessed. Never restores upstream's unverified project cache.
+
+on:
+  schedule:
+    # Each run has a 20-minute hard cap with a 5-minute gap before the next attempt.
+    - cron: "*/25 * * * *"
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: Pinned commit SHA of leanprover-community/riemann-hypothesis
+        required: true
+        default: "cd181234705059a5719c24808d66945e79a23cab"
+      budget_minutes:
+        description: Compile budget inside this run (workflow hard cap is 20 min)
+        required: true
+        default: "12"
+      xlean_ref:
+        description: Ref of gibsunas/lemon-x-files for packages/x-lean
+        required: true
+        default: "main"
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: rh-witness-${{ inputs.upstream_ref || 'cd181234705059a5719c24808d66945e79a23cab' }}
+  cancel-in-progress: false
+
+jobs:
+  chunk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      UPSTREAM_REF: ${{ inputs.upstream_ref || 'cd181234705059a5719c24808d66945e79a23cab' }}
+      XLEAN_REF: ${{ inputs.xlean_ref || 'main' }}
+      BUDGET_MINUTES: ${{ inputs.budget_minutes || '12' }}
+      ARTIFACT_PREFIX: rh-chunk-${{ inputs.upstream_ref || 'cd181234705059a5719c24808d66945e79a23cab' }}
+      XLEAN_HOME: ${{ runner.temp }}/lemon-x-files
+      XLEAN_MCP: http://127.0.0.1:9092/mcp
+
+    steps:
+      - name: Checkout this workflow's scripts
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout upstream proof at pinned SHA
+        uses: actions/checkout@v4
+        with:
+          repository: leanprover-community/riemann-hypothesis
+          ref: ${{ env.UPSTREAM_REF }}
+          path: upstream
+          persist-credentials: false
+
+      - name: Checkout x-lean witness runner
+        uses: actions/checkout@v4
+        with:
+          repository: gibsunas/lemon-x-files
+          ref: ${{ env.XLEAN_REF }}
+          path: ${{ env.XLEAN_HOME }}
+          persist-credentials: false
+
+      - name: Install elan with pinned toolchain
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o "$RUNNER_TEMP/elan-init.sh"
+          sh "$RUNNER_TEMP/elan-init.sh" -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install leanprover/lean4:v4.38.0-rc2
+
+      - name: Restore library caches only (never upstream's project cache)
+        working-directory: upstream
+        run: |
+          lake exe mathlib/cache get
+          if [ -f scripts/tauceti-cache-get.py ]; then
+            python3 scripts/tauceti-cache-get.py
+          fi
+
+      - name: Restore prior chunk checkpoints
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ${{ env.ARTIFACT_PREFIX }}-*
+          path: ${{ runner.temp }}/chunks
+          merge-multiple: false
+        continue-on-error: true
+
+      - name: Replay checkpoints into .lake/build and x-lean state
+        run: |
+          python3 scripts/chunk.py replay \
+            --chunks "$RUNNER_TEMP/chunks" \
+            --upstream upstream \
+            --state "$RUNNER_TEMP/rh-state.json" \
+            --xlean-work "$RUNNER_TEMP/x-lean-work" \
+            --xlean-store "$RUNNER_TEMP/x-lean-store" \
+            --xlean-artifacts "$RUNNER_TEMP/x-lean-artifacts" \
+            --xlean-ledger "$RUNNER_TEMP/x-lean-ledger.db"
+
+      - name: Start x-lean on loopback with pinned Lean
+        run: |
+          mkdir -p "$RUNNER_TEMP/x-lean-work" "$RUNNER_TEMP/x-lean-store" \
+                   "$RUNNER_TEMP/x-lean-artifacts"
+          python3 "$XLEAN_HOME/packages/x-lean/server.py" \
+            --listen 127.0.0.1:9092 --node gh-chunk \
+            --lean "$HOME/.elan/toolchains/leanprover--lean4---v4.38.0-rc2/bin/lean" \
+            --work "$RUNNER_TEMP/x-lean-work" \
+            --store "$RUNNER_TEMP/x-lean-store" \
+            --artifacts "$RUNNER_TEMP/x-lean-artifacts" \
+            --ledger "$RUNNER_TEMP/x-lean-ledger.db" \
+            > "$RUNNER_TEMP/x-lean.log" 2>&1 &
+
+      - name: Build, adopt and witness one bounded slice
+        run: |
+          python3 scripts/chunk.py step \
+            --upstream upstream \
+            --state "$RUNNER_TEMP/rh-state.json" \
+            --budget-minutes "$BUDGET_MINUTES" \
+            --xlean-mcp "$XLEAN_MCP" \
+            --xlean-ledger "$RUNNER_TEMP/x-lean-ledger.db" \
+            --xlean-artifacts "$RUNNER_TEMP/x-lean-artifacts" \
+            --toolchain leanprover/lean4:v4.38.0-rc2 \
+            --out "$RUNNER_TEMP/delta"
+
+      - name: Upload delta checkpoint
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT_PREFIX }}-${{ github.run_number }}
+          path: ${{ runner.temp }}/delta
+          retention-days: 90
+          if-no-files-found: warn
+
+      - name: Final axioms check and claim
+        if: success() && hashFiles('upstream/.lake/build/lib/lean/Main.olean') != ''
+        run: |
+          python3 scripts/axioms.py \
+            --upstream upstream \
+            --out "$RUNNER_TEMP/axioms.json"
+          python3 scripts/chunk.py claim \
+            --xlean-mcp "$XLEAN_MCP" \
+            --state "$RUNNER_TEMP/rh-state.json" \
+            --axioms "$RUNNER_TEMP/axioms.json" \
+            --run-url "https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            --out "$RUNNER_TEMP/claim.json"
+          cat "$RUNNER_TEMP/claim.json" >> "$GITHUB_STEP_SUMMARY"
