@@ -21,23 +21,26 @@ adopt restored upstream project oleans.
 
 ## The loop
 
-Each run has `timeout-minutes: 20` and a `budget_minutes` input (default 12) for compilation,
-leaving ~8 minutes for checkout, cache restore, adoption and upload. A `schedule` trigger fires
+Each run has `timeout-minutes: 20` and a `budget_minutes` input (default 17) for compilation,
+leaving ~3 minutes for checkpoint replay, adoption and upload. A `schedule` trigger fires
 every 25 minutes (`*/25 * * * *`), so each bounded attempt gets a 5-minute gap before the next;
-`workflow_dispatch` allows a manual run with a different pinned SHA or budget. Once `Main` is
-witnessed, later runs no-op on the ready frontier.
+`workflow_dispatch` allows a manual run with a different budget. Once `Main` is witnessed,
+later runs no-op on the ready frontier.
 
-1. Checkout `leanprover-community/riemann-hypothesis` at a pinned SHA and
-   `gibsunas/lemon-x-files` (for `packages/x-lean`).
-2. Install `v4.38.0-rc2`; restore Mathlib + Tau Ceti library caches.
-3. Download all `rh-chunk-<ref>-*` artifacts and replay their delta manifests to reconstruct
-   the witnessed module set and the `.lake/build/lib/lean` tree.
+The `Dockerfile` prebuilds the environment into `ghcr.io/james-gibson/rh-witness-action:base`
+via `.github/workflows/build-base-image.yml`: elan + Lean `v4.38.0-rc2`, Mathlib and Tau Ceti
+library caches, upstream source at a pinned SHA, and `packages/x-lean`. Every chunk run starts
+from that image, so no per-run toolchain install or library cache download is needed.
+
+1. Start from the prebuilt base image (toolchain, library caches, pinned source, x-lean).
+2. Download all `rh-chunk-base-*` artifacts and replay their delta manifests to reconstruct
+   the witnessed module set, the `.lake/build/lib/lean` tree and the x-lean ledger/CAS.
 4. `scripts/chunk.py` parses the `import` graph of upstream `src/`, selects the largest
    **ready frontier** (all upstream imports already witnessed) that fits the measured time
    budget, and runs `lake build <selected...>` from source with a hard deadline.
 5. For each newly built `.olean`, call x-lean `lean.adopt` (hash + toolchain + declared
    imports) and `lean.cache put` (spill into `--artifacts` CAS) on loopback `127.0.0.1:9092`.
-6. Upload a **delta artifact** `rh-chunk-<ref>-<n>` containing only the new oleans, the
+6. Upload a **delta artifact** `rh-chunk-base-<n>` containing only the new oleans, the
    x-lean `ledger.db` / CAS delta, and the updated manifest. Versioned keys avoid immutable
    Actions-cache overwrites; delta uploads avoid re-uploading the whole tree every run.
 7. Yield. Dispatch again until `Main` is witnessed; the final run runs
@@ -50,9 +53,13 @@ that slice and never silently pulls in unseen dependencies.
 
 ## Cost and limits
 
-- Upstream's own `build.yml` allows 360 minutes on `rh-big`; a ≤12-minute slice per run
-  therefore implies roughly 5–30 dispatches on a large runner, more on a small one. Measure
+- Upstream's own `build.yml` allows 360 minutes on `rh-big`; a ≤17-minute slice per run
+  therefore implies roughly 5–30 runs on a large runner, more on a small one. Measure
   one chunk before committing to a count.
+- The base image is several GB (Mathlib + Tau Ceti oleans baked in); GHCR pull time on an
+  ephemeral runner is part of the ~3 minutes outside the compile budget. If the image build
+  exceeds the 20-minute job cap, build and push it locally (`docker build` / `docker push`)
+  instead.
 - x-lean produces **content-addressed claims**, not cryptographic signatures. The claim's
   trust boundary is the Actions run URL, the pinned upstream SHA, the toolchain pin, the
   `#print axioms` output and upstream's comparator (`comparator.json`: `propext`,
@@ -60,4 +67,5 @@ that slice and never silently pulls in unseen dependencies.
 - `riemann-invariance-42i` stays unproved in `ledger.json` unless a separate external-witness
   receipt/status class is added to `scripts/ledger.mjs` and `scripts/verify.mjs`.
 
-Status: **draft, not run.** No receipts or ledger statuses have been changed.
+Status: **live schedule (every 25 min), base image pending first build.** No receipts or
+ledger statuses have been changed.

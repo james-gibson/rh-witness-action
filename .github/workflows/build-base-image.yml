@@ -1,0 +1,50 @@
+name: build-base-image
+
+# Prebuilds the reusable environment (Lean v4.38.0-rc2 + Mathlib/Tau Ceti
+# library caches + x-lean) so each 20-minute witness chunk skips setup.
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: Pinned upstream commit baked into the image
+        required: true
+        default: "cd181234705059a5719c24808d66945e79a23cab"
+  push:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - scripts/**
+      - .github/workflows/build-base-image.yml
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          build-args: UPSTREAM_REF=${{ inputs.upstream_ref || 'cd181234705059a5719c24808d66945e79a23cab' }}
+          tags: |
+            ghcr.io/james-gibson/rh-witness-action:base
+            ghcr.io/james-gibson/rh-witness-action:base-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
