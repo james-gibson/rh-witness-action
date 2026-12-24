@@ -11,7 +11,7 @@ ARG XLEAN_REF=main
 ARG DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates curl git python3 python3-sqlite3 xz-utils \
+      ca-certificates curl git python3 libsqlite3-0 xz-utils \
     && rm -rf /var/lib/apt/lists/*
 
 RUN curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
