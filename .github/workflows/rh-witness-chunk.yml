@@ -8,13 +8,13 @@ name: rh-witness-chunk
 on:
   schedule:
     # Each run has a 20-minute hard cap with a 5-minute gap before the next attempt.
-    - cron: "*/25 * * * *"
+    - cron: "*/35 * * * *"
   workflow_dispatch:
     inputs:
       budget_minutes:
         description: Compile budget inside this run (workflow hard cap is 20 min)
         required: true
-        default: "17"
+        default: "27"
 
 permissions:
   contents: read
@@ -28,11 +28,11 @@ concurrency:
 jobs:
   chunk:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     container:
       image: ghcr.io/james-gibson/rh-witness-action:base
     env:
-      BUDGET_MINUTES: ${{ inputs.budget_minutes || '17' }}
+      BUDGET_MINUTES: ${{ inputs.budget_minutes || '27' }}
       ARTIFACT_PREFIX: rh-chunk-base
 
     steps:
