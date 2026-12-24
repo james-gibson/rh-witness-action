@@ -45,8 +45,7 @@ RUN git clone --filter=blob:none https://github.com/leanprover-community/riemann
 WORKDIR "$UPSTREAM_HOME"
 RUN lake exe mathlib/cache get \
     && (test -f scripts/tauceti-cache-get.py && python3 scripts/tauceti-cache-get.py || true) \
-    && find .lake/build -name '*.olean' -delete \
-    && test -z "$(find .lake/build -name '*.olean' -print -quit)"
+    && rm -rf .lake/build
 
 COPY scripts/ /opt/rh-witness/scripts/
 WORKDIR /opt/rh-witness
