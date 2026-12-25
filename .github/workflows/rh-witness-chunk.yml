@@ -33,7 +33,7 @@ jobs:
     env:
       BUDGET_MINUTES: ${{ inputs.budget_minutes || '27' }}
       ARTIFACT_PREFIX: rh-chunk-base
-      CHUNK_RELEASE_TAG: rh-chunks
+      CHUNK_RELEASE_TAG: rh-chunks-base
 
     steps:
       - name: Restore prior chunk checkpoints from GitHub Release
