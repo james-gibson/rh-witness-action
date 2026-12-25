@@ -7,7 +7,7 @@
 FROM ubuntu:24.04
 
 ARG UPSTREAM_REF=cd181234705059a5719c24808d66945e79a23cab
-ARG XLEAN_REF=main
+ARG XLEAN_REF=feat/x-lean-node
 ARG DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -34,7 +34,8 @@ ENV RH_STATE=/opt/rh-witness/state/rh-state.json
 RUN mkdir -p /opt/rh-witness/state/{work,store,artifacts}
 
 RUN git clone --depth 1 https://github.com/gibsunas/lemon-x-files.git "$XLEAN_HOME" \
-    && git -C "$XLEAN_HOME" checkout "$XLEAN_REF"
+    && git -C "$XLEAN_HOME" fetch --depth 1 origin "$XLEAN_REF" \
+    && git -C "$XLEAN_HOME" checkout FETCH_HEAD
 
 RUN git clone --filter=blob:none https://github.com/leanprover-community/riemann-hypothesis.git "$UPSTREAM_HOME" \
     && git -C "$UPSTREAM_HOME" fetch --depth 1 origin "$UPSTREAM_REF" \
