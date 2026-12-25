@@ -1,6 +1,6 @@
 # Resumable upstream RH witness (draft)
 
-A GitHub Actions design that verifies upstream's `riemannZeta_eq_zero_re` **in ≤20-minute
+A GitHub Actions design that verifies upstream's `riemannZeta_eq_zero_re` **in ≤30-minute
 invocations**, pausing, caching its own progress, and yielding between chunks. No local disk
 cost on the macOS node; no changes to `42i` or `lean-42i`.
 
@@ -23,7 +23,7 @@ adopt restored upstream project oleans.
 
 Each run has `timeout-minutes: 20` and a `budget_minutes` input (default 17) for compilation,
 leaving ~3 minutes for checkpoint replay, adoption and upload. A `schedule` trigger fires
-every 25 minutes (`*/25 * * * *`), so each bounded attempt gets a 5-minute gap before the next;
+every 35 minutes (`*/35 * * * *`), so each bounded attempt gets a 5-minute gap before the next;
 `workflow_dispatch` allows a manual run with a different budget. Once `Main` is witnessed,
 later runs no-op on the ready frontier.
 
@@ -53,12 +53,12 @@ that slice and never silently pulls in unseen dependencies.
 
 ## Cost and limits
 
-- Upstream's own `build.yml` allows 360 minutes on `rh-big`; a ≤17-minute slice per run
-  therefore implies roughly 5–30 runs on a large runner, more on a small one. Measure
+- Upstream's own `build.yml` allows 360 minutes on `rh-big`; a ≤27-minute slice per run
+  therefore implies roughly 20-50 runs on a large runner, less on a small one. Measure
   one chunk before committing to a count.
 - The base image is several GB (Mathlib + Tau Ceti oleans baked in); GHCR pull time on an
   ephemeral runner is part of the ~3 minutes outside the compile budget. If the image build
-  exceeds the 20-minute job cap, build and push it locally (`docker build` / `docker push`)
+  exceeds the 30-minute job cap, build and push it locally (`docker build` / `docker push`)
   instead.
 - x-lean produces **content-addressed claims**, not cryptographic signatures. The claim's
   trust boundary is the Actions run URL, the pinned upstream SHA, the toolchain pin, the
@@ -67,5 +67,5 @@ that slice and never silently pulls in unseen dependencies.
 - `riemann-invariance-42i` stays unproved in `ledger.json` unless a separate external-witness
   receipt/status class is added to `scripts/ledger.mjs` and `scripts/verify.mjs`.
 
-Status: **live schedule (every 25 min), base image pending first build.** No receipts or
+Status: **live schedule (every 35 min), base image pending first build.** No receipts or
 ledger statuses have been changed.
