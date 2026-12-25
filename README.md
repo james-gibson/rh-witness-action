@@ -33,16 +33,19 @@ library caches, upstream source at a pinned SHA, and `packages/x-lean`. Every ch
 from that image, so no per-run toolchain install or library cache download is needed.
 
 1. Start from the prebuilt base image (toolchain, library caches, pinned source, x-lean).
-2. Download all `rh-chunk-base-*` artifacts and replay their delta manifests to reconstruct
-   the witnessed module set, the `.lake/build/lib/lean` tree and the x-lean ledger/CAS.
+2. Download all `rh-chunk-base-*.tar.gz` assets from the `rh-chunks` GitHub Release (via
+   `scripts/release_chunks.py restore`, not the Docker image or Actions artifacts) and replay
+   their delta manifests to reconstruct the witnessed module set, the full Lake module outputs
+   (`.olean`, `.olean.hash`, `.ilean`, `.ilean.hash`, `.trace`) and the x-lean ledger/CAS.
 4. `scripts/chunk.py` parses the `import` graph of upstream `src/`, selects the largest
    **ready frontier** (all upstream imports already witnessed) that fits the measured time
    budget, and runs `lake build <selected...>` from source with a hard deadline.
 5. For each newly built `.olean`, call x-lean `lean.adopt` (hash + toolchain + declared
    imports) and `lean.cache put` (spill into `--artifacts` CAS) on loopback `127.0.0.1:9092`.
-6. Upload a **delta artifact** `rh-chunk-base-<n>` containing only the new oleans, the
-   x-lean `ledger.db` / CAS delta, and the updated manifest. Versioned keys avoid immutable
-   Actions-cache overwrites; delta uploads avoid re-uploading the whole tree every run.
+6. Publish a **delta tarball** `rh-chunk-base-<n>.tar.gz` as a `rh-chunks` GitHub Release
+   asset (via `scripts/release_chunks.py upload`) containing the new Lake module outputs, the
+   x-lean `ledger.db` / CAS delta, and the updated manifest. Release assets persist beyond
+   Actions' 90-day artifact retention; delta uploads avoid re-uploading the whole tree.
 7. Yield. Dispatch again until `Main` is witnessed; the final run runs
    `#print axioms riemannZeta_eq_zero_re`, emits an x-lean `lean.claim` address and uploads
    the claim manifest with the Actions run URL.

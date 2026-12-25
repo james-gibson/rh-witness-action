@@ -17,8 +17,7 @@ on:
         default: "27"
 
 permissions:
-  contents: read
-  actions: write
+  contents: write
   packages: read
 
 concurrency:
@@ -34,15 +33,16 @@ jobs:
     env:
       BUDGET_MINUTES: ${{ inputs.budget_minutes || '27' }}
       ARTIFACT_PREFIX: rh-chunk-base
+      CHUNK_RELEASE_TAG: rh-chunks
 
     steps:
-      - name: Restore prior chunk checkpoints
-        uses: actions/download-artifact@v4
-        with:
-          pattern: ${{ env.ARTIFACT_PREFIX }}-*
-          path: ${{ runner.temp }}/chunks
-          merge-multiple: false
-        continue-on-error: true
+      - name: Restore prior chunk checkpoints from GitHub Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 /opt/rh-witness/scripts/release_chunks.py restore \
+            --tag "$CHUNK_RELEASE_TAG" \
+            --out "$RUNNER_TEMP/chunks"
 
       - name: Replay checkpoints into .lake/build and x-lean state
         run: |
@@ -76,14 +76,15 @@ jobs:
             --toolchain leanprover/lean4:v4.38.0-rc2 \
             --out "$RUNNER_TEMP/delta"
 
-      - name: Upload delta checkpoint
+      - name: Publish delta checkpoint to GitHub Release
         if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ env.ARTIFACT_PREFIX }}-${{ github.run_number }}
-          path: ${{ runner.temp }}/delta
-          retention-days: 90
-          if-no-files-found: warn
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 /opt/rh-witness/scripts/release_chunks.py upload \
+            --tag "$CHUNK_RELEASE_TAG" \
+            --name "${ARTIFACT_PREFIX}-${{ github.run_number }}.tar.gz" \
+            --delta "$RUNNER_TEMP/delta"
 
       - name: Final axioms check and claim
         if: success()
