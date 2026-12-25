@@ -123,6 +123,10 @@ def adopt_batch(args, state, nodes, built, elapsed, timed_out):
     """
     witnessed = state["witnessed"]
     ident = rpc(args.xlean_mcp, "lean.status", {})["lean"]
+    if not ident.get("available") or not all(
+        ident.get(k) for k in ("version", "commit", "platform")
+    ):
+        sys.exit("x-lean has no usable Lean identity (check server startup log): %r" % ident)
     toolchain = {
         "version": ident["version"], "commit": ident["commit"],
         "platform": ident["platform"], "arch": ident["arch"], "os": ident["os"],
@@ -211,6 +215,8 @@ def step(args):
 
 def claim(args):
     ident = rpc(args.xlean_mcp, "lean.status", {})
+    if not ident.get("lean", {}).get("available"):
+        sys.exit("x-lean has no usable Lean identity (check server startup log): %r" % ident)
     axioms = json.loads(pathlib.Path(args.axioms).read_text())
     state = load_state(args.state)
     main = state["witnessed"].get("Main")

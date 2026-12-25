@@ -21,6 +21,8 @@ RUN curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-ini
     && ~/.elan/bin/elan default leanprover/lean4:v4.38.0-rc2 \
     && rm -f /tmp/elan-init.sh
 
+ENV HOME=/root
+ENV ELAN_HOME=/root/.elan
 ENV PATH=/root/.elan/bin:$PATH
 ENV UPSTREAM_HOME=/opt/rh-witness/upstream
 ENV XLEAN_HOME=/opt/rh-witness/x-lean

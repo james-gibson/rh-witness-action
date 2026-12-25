@@ -57,7 +57,7 @@ jobs:
         run: |
           python3 "$XLEAN_HOME/packages/x-lean/server.py" \
             --listen 127.0.0.1:9092 --node gh-chunk \
-            --lean "$HOME/.elan/bin/lean" \
+            --lean "$(command -v lean)" \
             --work "$XLEAN_WORK" \
             --store "$XLEAN_STORE" \
             --artifacts "$XLEAN_ARTIFACTS" \
