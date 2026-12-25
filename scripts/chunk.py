@@ -25,6 +25,21 @@ STATEMENT = (
 )
 
 
+# Lake tracks each built module with more than its .olean: replaying only the
+# .olean leaves .trace/.hash/.ilean absent, so `lake build` recompiles the whole
+# import closure from source on every chunk run. Checkpoint the full module set.
+LAKE_EXTS = (".olean", ".olean.hash", ".ilean", ".ilean.hash", ".trace")
+
+
+def module_artifacts(olean):
+    """All Lake build outputs belonging to the module whose .olean is `olean`."""
+    stem = str(olean)[: -len(".olean")]
+    for ext in LAKE_EXTS:
+        p = pathlib.Path(stem + ext)
+        if p.is_file():
+            yield p
+
+
 def sha256_file(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -95,10 +110,14 @@ def replay(args):
                 state["seconds_per_module"] = d["seconds_per_module"]
             state["last_step"] = max(state["last_step"], d.get("step", 0))
             base = delta.parent
-            for olean in (base / "olean").rglob("*.olean"):
-                dest = built_dir / olean.relative_to(base / "olean")
+            for artifact in (base / "olean").rglob("*"):
+                if not artifact.is_file() or artifact.suffix not in (
+                    ".olean", ".hash", ".ilean", ".trace"
+                ):
+                    continue
+                dest = built_dir / artifact.relative_to(base / "olean")
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(olean, dest)
+                shutil.copy2(artifact, dest)
             xdir = base / "xlean"
             if xdir.is_dir():
                 for f in xdir.rglob("*"):
@@ -156,7 +175,8 @@ def adopt_batch(args, state, nodes, built, elapsed, timed_out):
         rel = pathlib.Path(*module.split(".")).with_suffix(".olean")
         dest = delta / "olean" / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(olean, dest)
+        for artifact in module_artifacts(olean):
+            shutil.copy2(artifact, delta / "olean" / artifact.relative_to(olean.parent))
         added[module] = w
     for src in (pathlib.Path(args.xlean_ledger), pathlib.Path(args.xlean_artifacts)):
         if src.is_file() and src.name == "ledger.db":
