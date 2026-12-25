@@ -1,0 +1,5 @@
+# The release-publishing script is restored from the checked-out GitHub repo
+# at workflow runtime, never baked into the base image (it handles GITHUB_TOKEN).
+scripts/release_chunks.py
+.git
+.github

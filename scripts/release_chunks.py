@@ -64,20 +64,35 @@ def get_release(token, repo, tag):
     return data
 
 
+def download_release_asset(repo, tag, name):
+    """Fetch a release asset from its public download URL (no API auth header,
+    which must not be forwarded across the CDN redirect)."""
+    url = f"https://github.com/{repo}/releases/download/{tag}/{name}"
+    req = urllib.request.Request(url, headers={"User-Agent": "rh-witness-action"})
+    try:
+        with urllib.request.urlopen(req, timeout=300) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode(errors="replace")
+
+
 def restore(args):
     token, repo = env()
     release = get_release(token, repo, args.tag)
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    if release is None:
-        print(json.dumps({"release": args.tag, "assets": 0}))
-        return
+    if release is not None:
+        names = [a.get("name", "") for a in release.get("assets", [])
+                 if a.get("name", "").startswith(args.prefix)
+                 and a.get("name", "").endswith(".tar.gz")]
+    else:
+        # No release (or API unavailable): probe the direct download URL pattern.
+        names = [f"{args.prefix}{n}.tar.gz" for n in range(1, args.max_run + 1)]
     count = 0
-    for asset in release.get("assets", []):
-        name = asset.get("name", "")
-        if not name.startswith(args.prefix) or not name.endswith(".tar.gz"):
+    for name in names:
+        status, raw = download_release_asset(repo, args.tag, name)
+        if status == 404 and release is None:
             continue
-        status, raw = api(token, "GET", asset["browser_download_url"])
         if status != 200:
             die(f"download {name} failed ({status}): {raw}")
         target = out / name[: -len(".tar.gz")]
@@ -127,6 +142,8 @@ def main():
     r = sub.add_parser("restore")
     r.add_argument("--tag", default="rh-chunks")
     r.add_argument("--prefix", default=PREFIX)
+    r.add_argument("--max-run", type=int, default=60,
+                   help="upper run number for direct-URL fallback when the release API has no entry")
     r.add_argument("--out", required=True)
     r.set_defaults(func=restore)
     u = sub.add_parser("upload")

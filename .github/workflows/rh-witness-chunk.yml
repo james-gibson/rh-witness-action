@@ -36,11 +36,16 @@ jobs:
       CHUNK_RELEASE_TAG: rh-chunks-base
 
     steps:
+      - name: Check out release script (kept out of the base image)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
       - name: Restore prior chunk checkpoints from GitHub Release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          python3 /opt/rh-witness/scripts/release_chunks.py restore \
+          python3 "$GITHUB_WORKSPACE/scripts/release_chunks.py" restore \
             --tag "$CHUNK_RELEASE_TAG" \
             --out "$RUNNER_TEMP/chunks"
 
@@ -81,7 +86,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          python3 /opt/rh-witness/scripts/release_chunks.py upload \
+          python3 "$GITHUB_WORKSPACE/scripts/release_chunks.py" upload \
             --tag "$CHUNK_RELEASE_TAG" \
             --name "${ARTIFACT_PREFIX}-${{ github.run_number }}.tar.gz" \
             --delta "$RUNNER_TEMP/delta"
