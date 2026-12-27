@@ -14,7 +14,7 @@ on:
       budget_minutes:
         description: Compile budget inside this run (workflow hard cap is 20 min)
         required: true
-        default: "27"
+        default: "37"
 
 permissions:
   contents: write
@@ -27,7 +27,7 @@ concurrency:
 jobs:
   chunk:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     container:
       image: ghcr.io/james-gibson/rh-witness-action:base
     env:
