@@ -14,7 +14,7 @@ on:
       budget_minutes:
         description: Compile budget inside this run (workflow hard cap is 20 min)
         required: true
-        default: "37"
+        default: "17"
 
 permissions:
   contents: write
@@ -27,11 +27,11 @@ concurrency:
 jobs:
   chunk:
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 20
     container:
       image: ghcr.io/james-gibson/rh-witness-action:base
     env:
-      BUDGET_MINUTES: ${{ inputs.budget_minutes || '27' }}
+      BUDGET_MINUTES: ${{ inputs.budget_minutes || '17' }}
       ARTIFACT_PREFIX: rh-chunk-base
       CHUNK_RELEASE_TAG: rh-chunks-base
 
