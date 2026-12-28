@@ -10,9 +10,11 @@ upstream's published project cache is never restored.
 import argparse
 import hashlib
 import json
+import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -96,6 +98,16 @@ def load_state(path):
     return {"witnessed": {}, "seconds_per_module": 15.0, "last_step": 0}
 
 
+def chunk_order(delta):
+    """Sort restored chunk tarballs by their run number, not lexically.
+
+    Without this, `rh-chunk-base-9` sorts after `rh-chunk-base-47`, and an older
+    x-lean ledger can overwrite the newest one during replay.
+    """
+    m = re.search(r"(\d+)$", delta.parent.name)
+    return (int(m.group(1)) if m else -1, str(delta))
+
+
 def replay(args):
     state = load_state(args.state)
     root = pathlib.Path(args.chunks)
@@ -103,27 +115,71 @@ def replay(args):
     cas_root = pathlib.Path(args.xlean_artifacts)
     ledger_src = None
     if root.is_dir():
-        for delta in sorted(root.rglob("state.json")):
+        for delta in sorted(root.rglob("state.json"), key=chunk_order):
             d = json.loads(delta.read_text())
-            state["witnessed"].update(d.get("added", {}))
+            added = d.get("added", {})
+            state["witnessed"].update(added)
             if "seconds_per_module" in d:
                 state["seconds_per_module"] = d["seconds_per_module"]
             state["last_step"] = max(state["last_step"], d.get("step", 0))
             base = delta.parent
-            for artifact in (base / "olean").rglob("*"):
-                if not artifact.is_file() or artifact.suffix not in (
-                    ".olean", ".hash", ".ilean", ".trace"
-                ):
-                    continue
-                dest = built_dir / artifact.relative_to(base / "olean")
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(artifact, dest)
+            olean_dir = base / "olean"
+            if olean_dir.is_dir():
+                # New deltas preserve the full module-relative path under olean/.
+                # Older deltas flattened every artifact to olean/<basename>; map
+                # those back using this delta's `added` module list so historical
+                # checkpoints restore into the paths Lake actually looks for.
+                recovered = set()
+                for module in added:
+                    stem = pathlib.Path(*module.split("."))
+                    leaf = stem.name
+                    nested_any = any(
+                        (olean_dir / stem.parent / (leaf + ext)).is_file()
+                        for ext in LAKE_EXTS
+                    )
+                    flat_ok = True
+                    if not nested_any:
+                        flat_olean = olean_dir / (leaf + ".olean")
+                        witness = added.get(module) or {}
+                        want = witness.get("olean_sha256")
+                        if flat_olean.is_file() and want and sha256_file(flat_olean) != want:
+                            # Basename collision from the old flattened deltas: the
+                            # file belongs to another module, so do not misplace it.
+                            flat_ok = False
+                    for ext in LAKE_EXTS:
+                        expected = built_dir / stem.parent / (leaf + ext)
+                        nested = olean_dir / stem.parent / (leaf + ext)
+                        flat = olean_dir / (leaf + ext)
+                        if nested.is_file():
+                            src = nested
+                        elif flat_ok and flat.is_file():
+                            src = flat
+                        else:
+                            continue
+                        expected.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(src, expected)
+                        recovered.add(src)
+                for artifact in olean_dir.rglob("*"):
+                    if not artifact.is_file():
+                        continue
+                    rel = artifact.relative_to(olean_dir)
+                    if artifact in recovered:
+                        continue
+                    if len(rel.parts) == 1 or rel.suffix not in (
+                        ".olean", ".hash", ".ilean", ".trace"
+                    ):
+                        continue
+                    dest = built_dir / rel
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(artifact, dest)
             xdir = base / "xlean"
             if xdir.is_dir():
                 for f in xdir.rglob("*"):
-                    if f.is_file() and f.name == "ledger.db":
+                    if not f.is_file():
+                        continue
+                    if f.name == "ledger.db":
                         ledger_src = f
-                    elif f.is_file() and "artifacts" in f.parts:
+                    elif "artifacts" in f.parts:
                         rel = f.relative_to(xdir / "artifacts")
                         dest = cas_root / rel
                         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -135,10 +191,23 @@ def replay(args):
     print(json.dumps({"witnessed": len(state["witnessed"]), "last_step": state["last_step"]}))
 
 
+def artifact_files(root):
+    root = pathlib.Path(root)
+    if not root.is_dir():
+        return set()
+    return {
+        f.relative_to(root)
+        for f in root.rglob("*")
+        if f.is_file() and not f.name.endswith(".tmp")
+    }
+
+
 def adopt_batch(args, state, nodes, built, elapsed, timed_out):
-    """Adopt every new olean already on disk, checkpoint it, and report progress.
+    """Adopt every new olean already on disk and write a delta if there is progress.
 
     Called both on normal completion and on timeout so partial work is never lost.
+    The delta carries only this run's new x-lean CAS objects rather than copying the
+    entire CAS every time, and no delta is emitted when nothing new was built.
     """
     witnessed = state["witnessed"]
     ident = rpc(args.xlean_mcp, "lean.status", {})["lean"]
@@ -151,40 +220,51 @@ def adopt_batch(args, state, nodes, built, elapsed, timed_out):
         "platform": ident["platform"], "arch": ident["arch"], "os": ident["os"],
     }
     delta = pathlib.Path(args.out)
-    (delta / "olean").mkdir(parents=True, exist_ok=True)
-    (delta / "xlean").mkdir(parents=True, exist_ok=True)
+    cas_root = pathlib.Path(args.xlean_artifacts)
+    cas_before = artifact_files(cas_root)
     added = {}
     for module in built:
         info = nodes[module]
         olean = info["olean"]
         if not olean.is_file():
             continue
+        olean_hash = sha256_file(olean)
         imports = [{"module": i, "olean_sha256": witnessed[i]["olean_sha256"]}
                    for i in sorted(info["imports"]) if i in witnessed]
         w = rpc(args.xlean_mcp, "lean.adopt", {
             "module": module,
             "source_path": str(info["path"]),
             "olean_path": str(olean),
-            "olean_sha256": sha256_file(olean),
+            "olean_sha256": olean_hash,
             "toolchain": toolchain,
             "imports": imports,
         })["witness"]
         rpc(args.xlean_mcp, "lean.cache", {
             "action": "put", "witness": w, "path": str(olean),
         })
-        rel = pathlib.Path(*module.split(".")).with_suffix(".olean")
-        dest = delta / "olean" / rel
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        for artifact in module_artifacts(olean):
-            shutil.copy2(artifact, delta / "olean" / artifact.relative_to(olean.parent))
         added[module] = w
-    for src in (pathlib.Path(args.xlean_ledger), pathlib.Path(args.xlean_artifacts)):
-        if src.is_file() and src.name == "ledger.db":
-            shutil.copy2(src, delta / "xlean" / "ledger.db")
-        elif src.is_dir():
-            shutil.copytree(src, delta / "xlean" / "artifacts",
-                            dirs_exist_ok=True, ignore=shutil.ignore_patterns("*.tmp"))
+
     if added:
+        if delta.exists():
+            shutil.rmtree(delta)
+        (delta / "olean").mkdir(parents=True, exist_ok=True)
+        (delta / "xlean").mkdir(parents=True, exist_ok=True)
+        built_dir = pathlib.Path(args.upstream) / ".lake/build/lib/lean"
+        for module in added:
+            olean = nodes[module]["olean"]
+            for artifact in module_artifacts(olean):
+                rel = artifact.relative_to(built_dir)
+                dest = delta / "olean" / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(artifact, dest)
+        cas_after = artifact_files(cas_root)
+        for rel in sorted(cas_after - cas_before):
+            dest = delta / "xlean" / "artifacts" / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(cas_root / rel, dest)
+        ledger = pathlib.Path(args.xlean_ledger)
+        if ledger.is_file():
+            shutil.copy2(ledger, delta / "xlean" / "ledger.db")
         state["witnessed"].update(added)
         state["seconds_per_module"] = round(
             0.7 * state["seconds_per_module"] + 0.3 * (elapsed / len(added)), 3)
@@ -202,34 +282,59 @@ def adopt_batch(args, state, nodes, built, elapsed, timed_out):
         "elapsed_s": round(elapsed, 1),
         "seconds_per_module": state["seconds_per_module"],
     }))
-    if timed_out:
+    if timed_out and not added:
         sys.exit(2)
+
+
+def build(upstream, selected, timeout):
+    """Run lake build in its own process group so a timeout kills Lean children too."""
+    proc = subprocess.Popen(
+        ["lake", "build", *selected], cwd=upstream,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        start_new_session=True,
+    )
+    try:
+        out, err = proc.communicate(timeout=timeout)
+        return proc.returncode, out, err, False
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            out, err = proc.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            out, err = proc.communicate()
+        return None, out or "", err or "", True
 
 
 def step(args):
     state = load_state(args.state)
     nodes = graph(args.upstream)
     witnessed = state["witnessed"]
-    ready = sorted(m for m, info in nodes.items()
-                   if m not in witnessed and info["imports"].issubset(witnessed))
-    budget = max(60, args.budget_minutes * 60 - 90)
-    size = max(1, min(len(ready), 64,
-                      int(budget / max(state["seconds_per_module"], 0.25))))
-    selected = ready[:size]
+    ready = [
+        m for m, info in nodes.items()
+        if m not in witnessed and info["imports"].issubset(witnessed)
+    ]
+    # Build the cheapest ready modules first. If one very large module exceeds the
+    # budget, smaller peers still finish and get adopted before the timeout.
+    ready.sort(key=lambda m: (nodes[m]["path"].stat().st_size, m))
+    budget = max(60, args.budget_minutes * 60 - args.reserve_seconds)
+    selected = ready[:args.max_modules]
     if not selected:
         print(json.dumps({"selected": [], "built": 0, "remaining": 0,
                           "done": "Main" in witnessed}))
         return
 
     started = time.time()
-    timed_out = False
-    try:
-        proc = subprocess.run(["lake", "build", *selected], cwd=args.upstream,
-                              capture_output=True, text=True, timeout=budget)
-        if proc.returncode != 0:
-            sys.exit("lake build failed:\n" + (proc.stdout + proc.stderr)[-4000:])
-    except subprocess.TimeoutExpired:
-        timed_out = True
+    returncode, out, err, timed_out = build(
+        args.upstream, selected, budget)
+    if not timed_out and returncode != 0:
+        sys.exit("lake build failed:\n" + (out + err)[-4000:])
     adopt_batch(args, state, nodes, selected, max(1.0, time.time() - started), timed_out)
 
 
@@ -275,6 +380,9 @@ def main():
     s.add_argument("--upstream", required=True)
     s.add_argument("--state", required=True)
     s.add_argument("--budget-minutes", type=int, default=12)
+    s.add_argument("--reserve-seconds", type=int, default=300,
+                   help="time reserved inside the job for adopt/upload before timeout")
+    s.add_argument("--max-modules", type=int, default=64)
     s.add_argument("--xlean-mcp", required=True)
     s.add_argument("--xlean-ledger", required=True)
     s.add_argument("--xlean-artifacts", required=True)

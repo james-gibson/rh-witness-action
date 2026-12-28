@@ -1,8 +1,8 @@
 # Resumable upstream RH witness (draft)
 
-A GitHub Actions design that verifies upstream's `riemannZeta_eq_zero_re` **in ≤30-minute
-invocations**, pausing, caching its own progress, and yielding between chunks. No local disk
-cost on the macOS node; no changes to `42i` or `lean-42i`.
+A GitHub Actions design that verifies upstream's `riemannZeta_eq_zero_re` in bounded,
+resumable invocations, pausing, caching its own progress, and yielding between chunks. No
+local disk cost on the macOS node; no changes to `42i` or `lean-42i`.
 
 ## The trust rule
 
@@ -21,9 +21,12 @@ adopt restored upstream project oleans.
 
 ## The loop
 
-Each run has `timeout-minutes: 20` and a `budget_minutes` input (default 17) for compilation,
-leaving ~3 minutes for checkpoint replay, adoption and upload. A `schedule` trigger fires
-every 35 minutes (`*/35 * * * *`), so each bounded attempt gets a 5-minute gap before the next;
+Each run has `timeout-minutes: 350` and a `budget_minutes` input (default 330) for compilation,
+leaving ~25 minutes for container startup, checkpoint replay, adoption and upload. Large
+modules are allowed to finish in one invocation; if a batch hits the compile deadline, the
+`lake build` process group is stopped cleanly, already-built modules are adopted and uploaded,
+and the next run resumes the remainder. A `schedule` trigger fires every 35 minutes
+(`*/35 * * * *`); the concurrency group serialises runs, so a long run simply delays the next.
 `workflow_dispatch` allows a manual run with a different budget. Once `Main` is witnessed,
 later runs no-op on the ready frontier.
 
@@ -35,17 +38,19 @@ from that image, so no per-run toolchain install or library cache download is ne
 1. Start from the prebuilt base image (toolchain, library caches, pinned source, x-lean).
 2. Download all `rh-chunk-base-*.tar.gz` assets from the `rh-chunks` GitHub Release (via
    `scripts/release_chunks.py restore`, not the Docker image or Actions artifacts) and replay
-   their delta manifests to reconstruct the witnessed module set, the full Lake module outputs
-   (`.olean`, `.olean.hash`, `.ilean`, `.ilean.hash`, `.trace`) and the x-lean ledger/CAS.
-4. `scripts/chunk.py` parses the `import` graph of upstream `src/`, selects the largest
-   **ready frontier** (all upstream imports already witnessed) that fits the measured time
-   budget, and runs `lake build <selected...>` from source with a hard deadline.
+   their delta manifests in run-number order to reconstruct the witnessed module set, the full
+   Lake module outputs (`.olean`, `.olean.hash`, `.ilean`, `.ilean.hash`, `.trace`) at their
+   module-relative paths, and the x-lean ledger/CAS. Legacy flattened deltas are mapped back to
+   their module paths using each delta's `added` manifest.
+4. `scripts/chunk.py` parses the `import` graph of upstream `src/`, selects up to 64
+   **ready frontier** modules (all upstream imports already witnessed), smallest source first,
+   and runs `lake build <selected...>` from source with a hard deadline.
 5. For each newly built `.olean`, call x-lean `lean.adopt` (hash + toolchain + declared
    imports) and `lean.cache put` (spill into `--artifacts` CAS) on loopback `127.0.0.1:9092`.
 6. Publish a **delta tarball** `rh-chunk-base-<n>.tar.gz` as a `rh-chunks` GitHub Release
    asset (via `scripts/release_chunks.py upload`) containing the new Lake module outputs, the
-   x-lean `ledger.db` / CAS delta, and the updated manifest. Release assets persist beyond
-   Actions' 90-day artifact retention; delta uploads avoid re-uploading the whole tree.
+   x-lean `ledger.db` and only the newly added CAS objects, and the updated manifest. Release
+   assets persist beyond Actions' 90-day artifact retention; no-op runs upload nothing.
 7. Yield. Dispatch again until `Main` is witnessed; the final run runs
    `#print axioms riemannZeta_eq_zero_re`, emits an x-lean `lean.claim` address and uploads
    the claim manifest with the Actions run URL.
@@ -56,13 +61,13 @@ that slice and never silently pulls in unseen dependencies.
 
 ## Cost and limits
 
-- Upstream's own `build.yml` allows 360 minutes on `rh-big`; a ≤27-minute slice per run
-  therefore implies roughly 20-50 runs on a large runner, less on a small one. Measure
-  one chunk before committing to a count.
-- The base image is several GB (Mathlib + Tau Ceti oleans baked in); GHCR pull time on an
-  ephemeral runner is part of the ~3 minutes outside the compile budget. If the image build
-  exceeds the 30-minute job cap, build and push it locally (`docker build` / `docker push`)
-  instead.
+- Upstream's own `build.yml` allows 360 minutes on `rh-big`; a fresh chunk can use up to
+  330 minutes, though most stop as soon as the ready batch finishes. Large single modules
+  need the headroom to finish in one invocation because Lean cannot checkpoint mid-module.
+- The base image is several GB (Mathlib + Tau Ceti oleans baked in); container startup and
+  checkpoint restore/upload are the ~25 minutes reserved outside the compile budget. If the
+  image build exceeds its 40-minute job cap, build and push it locally (`docker build` /
+  `docker push`) instead.
 - x-lean produces **content-addressed claims**, not cryptographic signatures. The claim's
   trust boundary is the Actions run URL, the pinned upstream SHA, the toolchain pin, the
   `#print axioms` output and upstream's comparator (`comparator.json`: `propext`,

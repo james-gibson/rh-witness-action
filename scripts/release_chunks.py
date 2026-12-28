@@ -125,6 +125,9 @@ def upload(args):
                 die(f"delete old asset {name} failed ({status}): {data}")
     delta = pathlib.Path(args.delta)
     if not delta.is_dir():
+        if args.allow_missing:
+            print(json.dumps({"release": args.tag, "skipped": f"delta directory missing: {delta}"}))
+            return
         die(f"delta directory missing: {delta}")
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tf:
@@ -150,6 +153,8 @@ def main():
     u.add_argument("--tag", default="rh-chunks")
     u.add_argument("--name")
     u.add_argument("--delta", required=True)
+    u.add_argument("--allow-missing", action="store_true",
+                   help="skip cleanly when the build produced no delta directory")
     u.set_defaults(func=upload)
     args = p.parse_args()
     args.func(args)

@@ -7,14 +7,15 @@ name: rh-witness-chunk
 
 on:
   schedule:
-    # Each run has a 20-minute hard cap with a 5-minute gap before the next attempt.
+    # Long modules may use most of the 350-minute hard cap; concurrency allows
+    # only one witness job at a time and the next dispatch queues behind it.
     - cron: "*/35 * * * *"
   workflow_dispatch:
     inputs:
       budget_minutes:
-        description: Compile budget inside this run (workflow hard cap is 20 min)
+        description: Compile budget inside this run (workflow hard cap is 350 min)
         required: true
-        default: "17"
+        default: "330"
 
 permissions:
   contents: write
@@ -27,11 +28,11 @@ concurrency:
 jobs:
   chunk:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 350
     container:
       image: ghcr.io/james-gibson/rh-witness-action:base
     env:
-      BUDGET_MINUTES: ${{ inputs.budget_minutes || '17' }}
+      BUDGET_MINUTES: ${{ inputs.budget_minutes || '330' }}
       ARTIFACT_PREFIX: rh-chunk-base
       CHUNK_RELEASE_TAG: rh-chunks-base
 
@@ -51,7 +52,7 @@ jobs:
 
       - name: Replay checkpoints into .lake/build and x-lean state
         run: |
-          python3 /opt/rh-witness/scripts/chunk.py replay \
+          python3 "$GITHUB_WORKSPACE/scripts/chunk.py" replay \
             --chunks "$RUNNER_TEMP/chunks" \
             --upstream "$UPSTREAM_HOME" \
             --state "$RH_STATE" \
@@ -71,7 +72,7 @@ jobs:
 
       - name: Build, adopt and witness one bounded slice
         run: |
-          python3 /opt/rh-witness/scripts/chunk.py step \
+          python3 "$GITHUB_WORKSPACE/scripts/chunk.py" step \
             --upstream "$UPSTREAM_HOME" \
             --state "$RH_STATE" \
             --budget-minutes "$BUDGET_MINUTES" \
@@ -86,10 +87,15 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          if [ ! -f "$RUNNER_TEMP/delta/state.json" ]; then
+            echo "No new witness delta to publish"
+            exit 0
+          fi
           python3 "$GITHUB_WORKSPACE/scripts/release_chunks.py" upload \
             --tag "$CHUNK_RELEASE_TAG" \
             --name "${ARTIFACT_PREFIX}-${{ github.run_number }}.tar.gz" \
-            --delta "$RUNNER_TEMP/delta"
+            --delta "$RUNNER_TEMP/delta" \
+            --allow-missing
 
       - name: Final axioms check and claim
         if: success()
@@ -98,10 +104,10 @@ jobs:
             echo "Main not witnessed yet; checkpoint ready for next run"
             exit 0
           fi
-          python3 /opt/rh-witness/scripts/axioms.py \
+          python3 "$GITHUB_WORKSPACE/scripts/axioms.py" \
             --upstream "$UPSTREAM_HOME" \
             --out "$RUNNER_TEMP/axioms.json"
-          python3 /opt/rh-witness/scripts/chunk.py claim \
+          python3 "$GITHUB_WORKSPACE/scripts/chunk.py" claim \
             --xlean-mcp "$XLEAN_MCP" \
             --state "$RH_STATE" \
             --axioms "$RUNNER_TEMP/axioms.json" \
