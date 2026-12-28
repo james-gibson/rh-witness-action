@@ -339,9 +339,12 @@ def step(args):
 
 
 def claim(args):
-    ident = rpc(args.xlean_mcp, "lean.status", {})
-    if not ident.get("lean", {}).get("available"):
+    ident = rpc(args.xlean_mcp, "lean.status", {}).get("lean", {})
+    if not ident.get("available"):
         sys.exit("x-lean has no usable Lean identity (check server startup log): %r" % ident)
+    platform = ident.get("platform")
+    if not platform:
+        sys.exit("x-lean status returned no platform: %r" % ident)
     axioms = json.loads(pathlib.Path(args.axioms).read_text())
     state = load_state(args.state)
     main = state["witnessed"].get("Main")
@@ -353,7 +356,7 @@ def claim(args):
         "statement": STATEMENT,
         "proof_fingerprint": main["fingerprint"],
         "olean_sha256": main["olean_sha256"],
-        "platform": ident["platform"],
+        "platform": platform,
         "sorries": 0,
         "axioms": axioms["axioms"],
         "built_on": [],
