@@ -72,18 +72,29 @@ unseen dependencies.
 
 ## Current result
 
-- **Witness claim:** `lean-claim:ac2d64564163e52c` for `riemannZeta_eq_zero_re`
-  (`statement_sha256` `9a2241a4…`), theorem `Main`, zero `sorry`, axioms only
-  `propext`, `Classical.choice`, `Quot.sound`.
-- **Run:** [52424503611](https://github.com/james-gibson/rh-witness-action/actions/runs/52424503611)
-  completed successfully on 2026-12-29 and appended the claim manifest to its step summary.
+Witness claim `lean-claim:ac2d64564163e52c`, emitted by run
+[52424503611](https://github.com/james-gibson/rh-witness-action/actions/runs/52424503611).
+GitHub timestamps are UTC: the run started at `2026-12-29T01:21:59Z` and finished at
+`2026-12-29T02:17:50Z` — `2026-12-28 18:21` / `19:17` in US Mountain time. The claim was appended
+to the run's step summary.
+
+- **Module / theorem:** `Main`, `riemannZeta_eq_zero_re : RiemannZetaZerosOnLine`
+- **Full statement** (`statement_sha256`
+  `9a2241a49faceedfeddf20c2b3743ce973069d78b3139fef9e59c509063bc591`):
+  `∀ s : ℂ, riemannZeta s = 0 → (¬∃ n : ℕ, s = -2 * ((n : ℂ) + 1)) → s ≠ 1 → s.re = 1 / 2`
+- **Axioms report:** `'riemannZeta_eq_zero_re' depends on axioms: [propext, Classical.choice,
+  Quot.sound]`; `sorry_count: 0`; `full: true`; reason `statement, no sorry, standard axioms`.
+- **Olean hash:** `2aec731a8233fa1c12fba01d57e9aaecc5b5db2a36ae195329093faddb7396c4`
+  · **proof_fingerprint:** `9dc2d9e46947f62d40ca6997b3d4361512450eae8e6ea55cab3b5eb1111b2e65`
+  · platform `x86_64-unknown-linux-gnu`.
 - **Full closure checkpoint:** `rh-chunk-base-60.tar.gz` (~608 MB compressed) carries the 806
   Main-closure `.olean.server`/`.olean.private` artifacts regenerated from source and the
   selected modules adopted that run.
 - **Downstream:** `lean-42i` port branch `42i-port-v4.38-rc2` commit `f558496` imports the
   restored `Main.olean` and proves the unconditional bridge; the 42i ledger records target
   `riemann-invariance-42i` proved in version `0.42.424202612290418` and the six-way `List.TFAE`
-  in version `0.42.424202612290429`.
+  in version `0.42.424202612290429`. The 42i id scheme uses UTC dates and a 42-minute clock:
+  `0418` in `…12290418` decodes to 04:18 on the 42-minute clock = 03:06 UTC.
 
 ## Cost and limits
 
