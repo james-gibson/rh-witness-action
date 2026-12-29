@@ -175,9 +175,7 @@ def replay(args):
                     if not artifact.is_file():
                         continue
                     rel = artifact.relative_to(olean_dir)
-                    if artifact in recovered:
-                        continue
-                    if len(rel.parts) == 1 or not is_lake_artifact(artifact):
+                    if artifact in recovered or not is_lake_artifact(artifact):
                         continue
                     dest = built_dir / rel
                     dest.parent.mkdir(parents=True, exist_ok=True)
