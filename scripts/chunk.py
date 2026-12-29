@@ -30,7 +30,16 @@ STATEMENT = (
 # Lake tracks each built module with more than its .olean: replaying only the
 # .olean leaves .trace/.hash/.ilean absent, so `lake build` recompiles the whole
 # import closure from source on every chunk run. Checkpoint the full module set.
-LAKE_EXTS = (".olean", ".olean.hash", ".ilean", ".ilean.hash", ".trace")
+LAKE_EXTS = (
+    ".olean", ".olean.hash",
+    ".olean.server", ".olean.server.hash",
+    ".olean.private", ".olean.private.hash",
+    ".ilean", ".ilean.hash", ".trace",
+)
+
+
+def is_lake_artifact(path):
+    return path.name.endswith(LAKE_EXTS)
 
 
 def module_artifacts(olean):
@@ -98,14 +107,15 @@ def load_state(path):
     return {"witnessed": {}, "seconds_per_module": 15.0, "last_step": 0}
 
 
-def chunk_order(delta):
+def chunk_order(path):
     """Sort restored chunk tarballs by their run number, not lexically.
 
     Without this, `rh-chunk-base-9` sorts after `rh-chunk-base-47`, and an older
     x-lean ledger can overwrite the newest one during replay.
     """
-    m = re.search(r"(\d+)$", delta.parent.name)
-    return (int(m.group(1)) if m else -1, str(delta))
+    name = path.name if path.is_dir() else path.parent.name
+    m = re.search(r"(\d+)$", name)
+    return (int(m.group(1)) if m else -1, str(path))
 
 
 def replay(args):
@@ -115,14 +125,16 @@ def replay(args):
     cas_root = pathlib.Path(args.xlean_artifacts)
     ledger_src = None
     if root.is_dir():
-        for delta in sorted(root.rglob("state.json"), key=chunk_order):
-            d = json.loads(delta.read_text())
-            added = d.get("added", {})
-            state["witnessed"].update(added)
-            if "seconds_per_module" in d:
-                state["seconds_per_module"] = d["seconds_per_module"]
-            state["last_step"] = max(state["last_step"], d.get("step", 0))
-            base = delta.parent
+        for base in sorted((p for p in root.iterdir() if p.is_dir()), key=chunk_order):
+            state_file = base / "state.json"
+            added = {}
+            if state_file.is_file():
+                d = json.loads(state_file.read_text())
+                added = d.get("added", {}) or {}
+                state["witnessed"].update(added)
+                if "seconds_per_module" in d:
+                    state["seconds_per_module"] = d["seconds_per_module"]
+                state["last_step"] = max(state["last_step"], d.get("step", 0))
             olean_dir = base / "olean"
             if olean_dir.is_dir():
                 # New deltas preserve the full module-relative path under olean/.
@@ -165,9 +177,7 @@ def replay(args):
                     rel = artifact.relative_to(olean_dir)
                     if artifact in recovered:
                         continue
-                    if len(rel.parts) == 1 or rel.suffix not in (
-                        ".olean", ".hash", ".ilean", ".trace"
-                    ):
+                    if len(rel.parts) == 1 or not is_lake_artifact(artifact):
                         continue
                     dest = built_dir / rel
                     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -191,18 +201,27 @@ def replay(args):
     print(json.dumps({"witnessed": len(state["witnessed"]), "last_step": state["last_step"]}))
 
 
-def artifact_files(root):
+def artifact_files(root, filter_lake=False):
     root = pathlib.Path(root)
     if not root.is_dir():
         return set()
     return {
         f.relative_to(root)
         for f in root.rglob("*")
-        if f.is_file() and not f.name.endswith(".tmp")
+        if f.is_file()
+        and not f.name.endswith(".tmp")
+        and (not filter_lake or is_lake_artifact(f))
     }
 
 
-def adopt_batch(args, state, nodes, built, elapsed, timed_out):
+def module_complete(olean):
+    stem = str(olean)[: -len(".olean")]
+    return all(pathlib.Path(stem + ext).is_file() for ext in (
+        ".olean", ".olean.server", ".olean.private"
+    ))
+
+
+def adopt_batch(args, state, nodes, built, elapsed, timed_out, built_before=None):
     """Adopt every new olean already on disk and write a delta if there is progress.
 
     Called both on normal completion and on timeout so partial work is never lost.
@@ -221,6 +240,9 @@ def adopt_batch(args, state, nodes, built, elapsed, timed_out):
     }
     delta = pathlib.Path(args.out)
     cas_root = pathlib.Path(args.xlean_artifacts)
+    built_dir = pathlib.Path(args.upstream) / ".lake/build/lib/lean"
+    if built_before is None:
+        built_before = artifact_files(built_dir, filter_lake=True)
     cas_before = artifact_files(cas_root)
     added = {}
     for module in built:
@@ -244,19 +266,32 @@ def adopt_batch(args, state, nodes, built, elapsed, timed_out):
         })
         added[module] = w
 
-    if added:
+    built_after = artifact_files(built_dir, filter_lake=True)
+    new_artifacts = built_after - built_before
+    progress = bool(added or new_artifacts)
+    if progress:
         if delta.exists():
             shutil.rmtree(delta)
         (delta / "olean").mkdir(parents=True, exist_ok=True)
         (delta / "xlean").mkdir(parents=True, exist_ok=True)
-        built_dir = pathlib.Path(args.upstream) / ".lake/build/lib/lean"
+        copied = set()
+        # Include every newly created build artifact, including .olean.server /
+        # .olean.private files regenerated for already-witnessed modules.
+        for rel in sorted(new_artifacts):
+            dest = delta / "olean" / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(built_dir / rel, dest)
+            copied.add(rel)
         for module in added:
             olean = nodes[module]["olean"]
             for artifact in module_artifacts(olean):
                 rel = artifact.relative_to(built_dir)
+                if rel in copied:
+                    continue
                 dest = delta / "olean" / rel
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(artifact, dest)
+                copied.add(rel)
         cas_after = artifact_files(cas_root)
         for rel in sorted(cas_after - cas_before):
             dest = delta / "xlean" / "artifacts" / rel
@@ -265,10 +300,11 @@ def adopt_batch(args, state, nodes, built, elapsed, timed_out):
         ledger = pathlib.Path(args.xlean_ledger)
         if ledger.is_file():
             shutil.copy2(ledger, delta / "xlean" / "ledger.db")
-        state["witnessed"].update(added)
-        state["seconds_per_module"] = round(
-            0.7 * state["seconds_per_module"] + 0.3 * (elapsed / len(added)), 3)
-        state["last_step"] += 1
+        if added:
+            state["witnessed"].update(added)
+            state["seconds_per_module"] = round(
+                0.7 * state["seconds_per_module"] + 0.3 * (elapsed / len(added)), 3)
+            state["last_step"] += 1
         (delta / "state.json").write_text(json.dumps({
             "step": state["last_step"], "added": added,
             "seconds_per_module": state["seconds_per_module"],
@@ -276,13 +312,14 @@ def adopt_batch(args, state, nodes, built, elapsed, timed_out):
         pathlib.Path(args.state).write_text(json.dumps(state, indent=2) + "\n")
     print(json.dumps({
         "step": state["last_step"], "built": len(added),
+        "artifacts": len(new_artifacts),
         "remaining": len(nodes) - len(state["witnessed"]),
         "done": "Main" in state["witnessed"],
         "timed_out": timed_out,
         "elapsed_s": round(elapsed, 1),
         "seconds_per_module": state["seconds_per_module"],
     }))
-    if timed_out and not added:
+    if timed_out and not progress:
         sys.exit(2)
 
 
@@ -312,10 +349,33 @@ def build(upstream, selected, timeout):
         return None, out or "", err or "", True
 
 
+def main_closure_incomplete(nodes):
+    """Whether any module needed to import Main lacks its module-system artifacts."""
+    if "Main" not in nodes:
+        return False
+    seen = set()
+    todo = ["Main"]
+    while todo:
+        module = todo.pop()
+        if module in seen:
+            continue
+        seen.add(module)
+        info = nodes[module]
+        if not module_complete(info["olean"]):
+            return True
+        todo.extend(info["imports"])
+    return False
+
+
 def step(args):
     state = load_state(args.state)
     nodes = graph(args.upstream)
     witnessed = state["witnessed"]
+    if "Main" in witnessed and not main_closure_incomplete(nodes):
+        print(json.dumps({"selected": [], "built": 0,
+                          "remaining": len(nodes) - len(witnessed),
+                          "done": True}))
+        return
     ready = [
         m for m, info in nodes.items()
         if m not in witnessed and info["imports"].issubset(witnessed)
@@ -325,17 +385,28 @@ def step(args):
     ready.sort(key=lambda m: (nodes[m]["path"].stat().st_size, m))
     budget = max(60, args.budget_minutes * 60 - args.reserve_seconds)
     selected = ready[:args.max_modules]
-    if not selected:
-        print(json.dumps({"selected": [], "built": 0, "remaining": 0,
+    targets = list(selected)
+    # Older checkpoints stored only .olean, not the Lean module-system
+    # .olean.server/.olean.private pairs. If Main is already witnessed but its
+    # closure is incomplete, ask Lake to regenerate Main (and missing deps) and
+    # checkpoint the new files with this delta.
+    if "Main" in witnessed and main_closure_incomplete(nodes) and "Main" not in targets:
+        targets.append("Main")
+    if not targets:
+        print(json.dumps({"selected": [], "built": 0,
+                          "remaining": len(nodes) - len(witnessed),
                           "done": "Main" in witnessed}))
         return
 
+    built_dir = pathlib.Path(args.upstream) / ".lake/build/lib/lean"
+    built_before = artifact_files(built_dir, filter_lake=True)
     started = time.time()
     returncode, out, err, timed_out = build(
-        args.upstream, selected, budget)
+        args.upstream, targets, budget)
     if not timed_out and returncode != 0:
         sys.exit("lake build failed:\n" + (out + err)[-4000:])
-    adopt_batch(args, state, nodes, selected, max(1.0, time.time() - started), timed_out)
+    adopt_batch(args, state, nodes, selected, max(1.0, time.time() - started),
+                timed_out, built_before=built_before)
 
 
 def claim(args):

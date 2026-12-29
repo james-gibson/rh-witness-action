@@ -39,7 +39,8 @@ from that image, so no per-run toolchain install or library cache download is ne
 2. Download all `rh-chunk-base-*.tar.gz` assets from the `rh-chunks` GitHub Release (via
    `scripts/release_chunks.py restore`, not the Docker image or Actions artifacts) and replay
    their delta manifests in run-number order to reconstruct the witnessed module set, the full
-   Lake module outputs (`.olean`, `.olean.hash`, `.ilean`, `.ilean.hash`, `.trace`) at their
+   Lake module outputs (`.olean`, `.olean.hash`, `.olean.server`, `.olean.server.hash`,
+   `.olean.private`, `.olean.private.hash`, `.ilean`, `.ilean.hash`, `.trace`) at their
    module-relative paths, and the x-lean ledger/CAS. Legacy flattened deltas are mapped back to
    their module paths using each delta's `added` manifest.
 4. `scripts/chunk.py` parses the `import` graph of upstream `src/`, selects up to 64
@@ -49,7 +50,8 @@ from that image, so no per-run toolchain install or library cache download is ne
    imports) and `lean.cache put` (spill into `--artifacts` CAS) on loopback `127.0.0.1:9092`.
 6. Publish a **delta tarball** `rh-chunk-base-<n>.tar.gz` as a `rh-chunks` GitHub Release
    asset (via `scripts/release_chunks.py upload`) containing the new Lake module outputs, the
-   x-lean `ledger.db` and only the newly added CAS objects, and the updated manifest. Release
+   x-lean `ledger.db` and only the newly added CAS objects, and the updated manifest. Missing
+   module-system artifacts rebuilt for already-witnessed modules are included too. Release
    assets persist beyond Actions' 90-day artifact retention; no-op runs upload nothing.
 7. Yield. Dispatch again until `Main` is witnessed; the final run runs
    `#print axioms riemannZeta_eq_zero_re`, emits an x-lean `lean.claim` address and uploads
